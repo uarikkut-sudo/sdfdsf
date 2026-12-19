@@ -1,0 +1,440 @@
+// =========================
+// FILE: gradle.properties
+// =========================
+minecraft_version=1.21.11
+yarn_mappings=1.21.11+build.1
+loader_version=0.16.14
+loom_version=1.9-SNAPSHOT
+fabric_version=0.141.3+1.21.11
+
+mod_version=1.0.0
+maven_group=com.example
+archives_base_name=commandkeymod
+
+org.gradle.jvmargs=-Xmx2G
+
+
+// =========================
+// FILE: settings.gradle
+// =========================
+pluginManagement {
+    repositories {
+        maven { url = "https://maven.fabricmc.net/" }
+        gradlePluginPortal()
+        mavenCentral()
+    }
+}
+
+
+// =========================
+// FILE: build.gradle
+// =========================
+plugins {
+    id "fabric-loom" version "${loom_version}"
+    id "maven-publish"
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+    archivesName = project.archives_base_name
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    mappings "net.fabricmc:yarn:${project.yarn_mappings}:v2"
+    modImplementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+}
+
+tasks.withType(JavaCompile).configureEach {
+    it.options.release = 21
+}
+
+java {
+    withSourcesJar()
+    sourceCompatibility = JavaVersion.VERSION_21
+    targetCompatibility = JavaVersion.VERSION_21
+}
+
+
+// =========================
+// FILE: src/main/resources/fabric.mod.json
+// =========================
+{
+  "schemaVersion": 1,
+  "id": "commandkeymod",
+  "version": "${version}",
+  "name": "Command Key Mod",
+  "description": "Отправляет команду по нажатию клавиши с настройкой в меню.",
+  "authors": ["You"],
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.example.commandkey.CommandKeyMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}
+
+
+// =========================
+// FILE: src/main/java/com/example/commandkey/ModConfig.java
+// =========================
+package com.example.commandkey;
+
+import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
+import net.fabricmc.loader.api.FabricLoader;
+import org.lwjgl.glfw.GLFW;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.io.Writer;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public class ModConfig {
+    private static final Gson GSON = new GsonBuilder().setPrettyPrinting().create();
+    private static final Path CONFIG_PATH = FabricLoader.getInstance()
+            .getConfigDir()
+            .resolve("commandkeymod.json");
+
+    private static ModConfig INSTANCE = new ModConfig();
+
+    // GLFW-код клавиши (по умолчанию G). -1 = выключено.
+    public int keyCode = GLFW.GLFW_KEY_G;
+
+    // Команда/сообщение. Если начинается с "/", отправляется как команда.
+    public String command = "/home";
+
+    public static ModConfig get() {
+        return INSTANCE;
+    }
+
+    public static void load() {
+        if (!Files.exists(CONFIG_PATH)) {
+            save();
+            return;
+        }
+
+        try (Reader reader = Files.newBufferedReader(CONFIG_PATH)) {
+            ModConfig loaded = GSON.fromJson(reader, ModConfig.class);
+            if (loaded != null) {
+                if (loaded.command == null) {
+                    loaded.command = "/home";
+                }
+                INSTANCE = loaded;
+            }
+        } catch (IOException e) {
+            System.err.println("[CommandKeyMod] Не удалось загрузить конфиг: " + e.getMessage());
+        }
+    }
+
+    public static void save() {
+        try {
+            Files.createDirectories(CONFIG_PATH.getParent());
+            try (Writer writer = Files.newBufferedWriter(CONFIG_PATH)) {
+                GSON.toJson(INSTANCE, writer);
+            }
+        } catch (IOException e) {
+            System.err.println("[CommandKeyMod] Не удалось сохранить конфиг: " + e.getMessage());
+        }
+    }
+}
+
+
+// =========================
+// FILE: src/main/java/com/example/commandkey/CommandKeyScreen.java
+// =========================
+package com.example.commandkey;
+
+import net.minecraft.client.gui.DrawContext;
+import net.minecraft.client.gui.screen.Screen;
+import net.minecraft.client.gui.widget.ButtonWidget;
+import net.minecraft.client.gui.widget.TextFieldWidget;
+import net.minecraft.text.Text;
+import org.lwjgl.glfw.GLFW;
+
+public class CommandKeyScreen extends Screen {
+    private final Screen parent;
+    private TextFieldWidget commandField;
+    private ButtonWidget keyButton;
+    private boolean waitingForKey = false;
+
+    public CommandKeyScreen(Screen parent) {
+        super(Text.translatable("screen.commandkeymod.title"));
+        this.parent = parent;
+    }
+
+    @Override
+    protected void init() {
+        int centerX = this.width / 2;
+        int centerY = this.height / 2;
+
+        this.commandField = new TextFieldWidget(
+                this.textRenderer,
+                centerX - 120,
+                centerY - 20,
+                240,
+                20,
+                Text.translatable("screen.commandkeymod.command")
+        );
+        this.commandField.setMaxLength(256);
+        this.commandField.setText(ModConfig.get().command);
+        this.addSelectableChild(this.commandField);
+        this.setInitialFocus(this.commandField);
+
+        this.keyButton = ButtonWidget.builder(getKeyButtonText(), button -> {
+            this.waitingForKey = !this.waitingForKey;
+            button.setMessage(getKeyButtonText());
+        }).dimensions(centerX - 120, centerY + 10, 240, 20).build();
+        this.addDrawableChild(this.keyButton);
+
+        this.addDrawableChild(ButtonWidget.builder(Text.translatable("gui.done"), button -> {
+            ModConfig.get().command = this.commandField.getText().trim();
+            ModConfig.save();
+            if (this.client != null) {
+                this.client.setScreen(this.parent);
+            }
+        }).dimensions(centerX - 120, centerY + 45, 115, 20).build());
+
+        this.addDrawableChild(ButtonWidget.builder(Text.translatable("gui.cancel"), button -> {
+            if (this.client != null) {
+                this.client.setScreen(this.parent);
+            }
+        }).dimensions(centerX + 5, centerY + 45, 115, 20).build());
+    }
+
+    private Text getKeyButtonText() {
+        if (this.waitingForKey) {
+            return Text.translatable("screen.commandkeymod.press_key");
+        }
+        String keyName = getKeyName(ModConfig.get().keyCode);
+        return Text.translatable("screen.commandkeymod.key", keyName);
+    }
+
+    private static String getKeyName(int keyCode) {
+        if (keyCode <= 0) {
+            return "NONE";
+        }
+        String name = GLFW.glfwGetKeyName(keyCode, 0);
+        if (name != null && !name.isBlank()) {
+            return name.toUpperCase();
+        }
+        return switch (keyCode) {
+            case GLFW.GLFW_KEY_SPACE -> "SPACE";
+            case GLFW.GLFW_KEY_LEFT_SHIFT -> "L SHIFT";
+            case GLFW.GLFW_KEY_RIGHT_SHIFT -> "R SHIFT";
+            case GLFW.GLFW_KEY_LEFT_CONTROL -> "L CTRL";
+            case GLFW.GLFW_KEY_RIGHT_CONTROL -> "R CTRL";
+            case GLFW.GLFW_KEY_LEFT_ALT -> "L ALT";
+            case GLFW.GLFW_KEY_RIGHT_ALT -> "R ALT";
+            case GLFW.GLFW_KEY_TAB -> "TAB";
+            case GLFW.GLFW_KEY_ENTER -> "ENTER";
+            case GLFW.GLFW_KEY_BACKSPACE -> "BACKSPACE";
+            default -> "KEY_" + keyCode;
+        };
+    }
+
+    @Override
+    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
+        if (this.waitingForKey) {
+            // ESC отключает бинду
+            ModConfig.get().keyCode = (keyCode == GLFW.GLFW_KEY_ESCAPE) ? -1 : keyCode;
+            this.waitingForKey = false;
+            this.keyButton.setMessage(getKeyButtonText());
+            return true;
+        }
+
+        if (this.commandField.keyPressed(keyCode, scanCode, modifiers) || this.commandField.isFocused()) {
+            return super.keyPressed(keyCode, scanCode, modifiers);
+        }
+
+        return super.keyPressed(keyCode, scanCode, modifiers);
+    }
+
+    @Override
+    public boolean charTyped(char chr, int modifiers) {
+        if (this.waitingForKey) {
+            return true;
+        }
+        if (this.commandField.charTyped(chr, modifiers)) {
+            return true;
+        }
+        return super.charTyped(chr, modifiers);
+    }
+
+    @Override
+    public void resize(net.minecraft.client.MinecraftClient client, int width, int height) {
+        String currentText = this.commandField != null ? this.commandField.getText() : ModConfig.get().command;
+        super.resize(client, width, height);
+        if (this.commandField != null) {
+            this.commandField.setText(currentText);
+        }
+    }
+
+    @Override
+    public void close() {
+        if (this.client != null) {
+            this.client.setScreen(this.parent);
+        }
+    }
+
+    @Override
+    public void render(DrawContext context, int mouseX, int mouseY, float delta) {
+        super.render(context, mouseX, mouseY, delta);
+
+        context.drawCenteredTextWithShadow(
+                this.textRenderer,
+                this.title,
+                this.width / 2,
+                this.height / 2 - 60,
+                0xFFFFFFFF
+        );
+        context.drawTextWithShadow(
+                this.textRenderer,
+                Text.translatable("screen.commandkeymod.command_label"),
+                this.width / 2 - 120,
+                this.height / 2 - 32,
+                0xFFAAAAAA
+        );
+
+        this.commandField.render(context, mouseX, mouseY, delta);
+    }
+}
+
+
+// =========================
+// FILE: src/main/java/com/example/commandkey/CommandKeyMod.java
+// =========================
+package com.example.commandkey;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
+import net.minecraft.client.MinecraftClient;
+import net.minecraft.client.option.KeyBinding;
+import net.minecraft.client.util.InputUtil;
+import net.minecraft.util.Identifier;
+import org.lwjgl.glfw.GLFW;
+
+public class CommandKeyMod implements ClientModInitializer {
+    public static final String MOD_ID = "commandkeymod";
+
+    // Категория бинда (1.21.9+ / 1.21.11)
+    private static final KeyBinding.Category CATEGORY =
+            KeyBinding.Category.create(Identifier.of(MOD_ID, "main"));
+
+    // Клавиша открытия меню (можно поменять в настройках управления Minecraft)
+    private static KeyBinding openMenuKey;
+
+    // Чтобы команда отправлялась 1 раз за нажатие
+    private static boolean wasRunKeyDown = false;
+
+    @Override
+    public void onInitializeClient() {
+        ModConfig.load();
+
+        openMenuKey = KeyBindingHelper.registerKeyBinding(new KeyBinding(
+                "key.commandkeymod.open_menu",
+                InputUtil.Type.KEYSYM,
+                GLFW.GLFW_KEY_O,
+                CATEGORY
+        ));
+
+        ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (client.player == null || client.player.networkHandler == null) {
+                wasRunKeyDown = false;
+                return;
+            }
+
+            // Открыть меню настроек
+            while (openMenuKey.wasPressed()) {
+                client.setScreen(new CommandKeyScreen(client.currentScreen));
+            }
+
+            // Не срабатывать, когда открыт чат/инвентарь/любое меню
+            if (client.currentScreen != null) {
+                wasRunKeyDown = false;
+                return;
+            }
+
+            int configuredKey = ModConfig.get().keyCode;
+            if (configuredKey <= 0) {
+                wasRunKeyDown = false;
+                return;
+            }
+
+            long windowHandle = client.getWindow().getHandle();
+            boolean isDown = InputUtil.isKeyPressed(windowHandle, configuredKey);
+
+            if (isDown && !wasRunKeyDown) {
+                sendConfiguredCommand(client);
+            }
+
+            wasRunKeyDown = isDown;
+        });
+    }
+
+    private static void sendConfiguredCommand(MinecraftClient client) {
+        if (client.player == null || client.player.networkHandler == null) {
+            return;
+        }
+
+        String command = ModConfig.get().command;
+        if (command == null) return;
+
+        command = command.trim();
+        if (command.isEmpty()) return;
+
+        // Если начинается с "/" — отправляем как команду, иначе как сообщение в чат
+        if (command.startsWith("/")) {
+            String withoutSlash = command.substring(1).trim();
+            if (!withoutSlash.isEmpty()) {
+                client.player.networkHandler.sendChatCommand(withoutSlash);
+            }
+        } else {
+            client.player.networkHandler.sendChatMessage(command);
+        }
+    }
+}
+
+
+// =========================
+// FILE: src/main/resources/assets/commandkeymod/lang/ru_ru.json
+// =========================
+{
+  "key.category.commandkeymod.main": "Command Key Mod",
+  "key.commandkeymod.open_menu": "Открыть меню Command Key",
+  "screen.commandkeymod.title": "Настройка клавиши команды",
+  "screen.commandkeymod.command": "Команда",
+  "screen.commandkeymod.command_label": "Команда (например: /home или привет)",
+  "screen.commandkeymod.key": "Клавиша: %s",
+  "screen.commandkeymod.press_key": "> Нажмите клавишу (ESC - убрать) <"
+}
+
+
+// =========================
+// FILE: src/main/resources/assets/commandkeymod/lang/en_us.json
+// =========================
+{
+  "key.category.commandkeymod.main": "Command Key Mod",
+  "key.commandkeymod.open_menu": "Open Command Key menu",
+  "screen.commandkeymod.title": "Command Key Settings",
+  "screen.commandkeymod.command": "Command",
+  "screen.commandkeymod.command_label": "Command (e.g. /home or hello)",
+  "screen.commandkeymod.key": "Key: %s",
+  "screen.commandkeymod.press_key": "> Press a key (ESC to clear) <"
+}
